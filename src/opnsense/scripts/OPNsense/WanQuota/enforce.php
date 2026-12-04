@@ -137,5 +137,19 @@ if (!is_dir(dirname($statePath))) mkdir(dirname($statePath), 0750, true);
 file_put_contents($statePath, json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
 chmod($statePath, 0600);
 filter_configure();
+
+/*
+ * Taking a gateway out of its group does not move the SYSTEM default route; that only
+ * changes when routing is reconfigured. Without this, the firewall's own traffic and
+ * anything using the default route kept leaving through the dead link (seen
+ * 2026-12-01: MOBINIL out of quota, new connections still NATed out MOBINIL).
+ * pf also keeps established states on the old link, so a cutoff clears those states.
+ */
+exec('/usr/local/etc/rc.routing_configure >/dev/null 2>&1');
+if ($action === 'cutoff' && function_exists('get_real_interface')) {
+    $real = get_real_interface($logical);
+    $addr = $real ? trim((string)shell_exec('ifconfig ' . escapeshellarg($real) . " | awk '/inet /{print \$2; exit}'")) : '';
+    if (filter_var($addr, FILTER_VALIDATE_IP)) exec('pfctl -k ' . escapeshellarg($addr) . ' >/dev/null 2>&1');
+}
 echo json_encode(['status' => 'ok', 'interface' => $logical, 'action' => $action,
                   'gateways' => $matched, 'resolver' => nudgeResolver()]) . PHP_EOL;

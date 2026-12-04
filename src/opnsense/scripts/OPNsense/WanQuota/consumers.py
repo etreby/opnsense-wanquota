@@ -316,6 +316,82 @@ def _row_value(row, key):
         return None
 
 
+def wan_counter(interfaces, start, end):
+    """Bytes the WAN interfaces really carried, from vnStat's kernel counters.
+
+    This is the same figure the quota uses, and it never contains LAN traffic,
+    so it is the reference every per-device number is reconciled against.
+    Returns None when vnStat cannot answer rather than a misleading zero.
+    """
+    total = 0
+    for interface in interfaces:
+        try:
+            output = subprocess.check_output(
+                ["/usr/local/bin/vnstat", "--json", "d", "-i", interface],
+                stderr=subprocess.STDOUT, text=True, timeout=15,
+            )
+            rows = json.loads(output)["interfaces"][0]["traffic"].get("day", [])
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
+            return None
+        for row in rows:
+            stamp = row["date"]
+            day = dt.date(stamp["year"], stamp["month"], stamp.get("day", 1))
+            if start <= day <= end:
+                total += int(row.get("rx", 0)) + int(row.get("tx", 0))
+    return total
+
+
+def wan_counter_utc_day(interfaces, utc_day):
+    """WAN bytes in the hours that fall inside one UTC calendar day.
+
+    Insight's daily flow table is bucketed by UTC date, so on a Cairo day the
+    first two hours (00:00-02:00, three in summer) are in the previous bucket.
+    Comparing devices against the same window keeps the comparison honest.
+    Returns None when vnStat's hourly table cannot answer.
+    """
+    total = 0
+    for interface in interfaces:
+        try:
+            output = subprocess.check_output(
+                ["/usr/local/bin/vnstat", "--json", "h", "-i", interface],
+                stderr=subprocess.STDOUT, text=True, timeout=15,
+            )
+            rows = json.loads(output)["interfaces"][0]["traffic"].get("hour", [])
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
+            return None
+        for row in rows:
+            stamp = row["date"]
+            clock = row.get("time", {})
+            local = dt.datetime(stamp["year"], stamp["month"], stamp["day"],
+                                clock.get("hour", 0), clock.get("minute", 0))
+            if local.astimezone(dt.timezone.utc).date() == utc_day:
+                total += int(row.get("rx", 0)) + int(row.get("tx", 0))
+    return total
+
+
+def reconciliation(wan_bytes, device_bytes, single_day, outside_window=0):
+    """Explain the gap between the WAN counter and the per-device total."""
+    if wan_bytes is None:
+        return {"available": False, "note": "vnStat counters could not be read."}
+    remainder = max(0, wan_bytes - device_bytes)
+    note = ("Devices are counted from internet-bound flows only; traffic between your own "
+            "machines is excluded. The remainder is the router's own traffic (DNS over TLS, "
+            "tunnels, VPN, monitoring) plus anything the flow records did not capture.")
+    if single_day and outside_window:
+        note += (" Flow records are bucketed by UTC day, so the hours before the UTC "
+                 "midnight are in the previous bucket; those bytes are listed separately "
+                 "and not counted as unexplained.")
+    return {
+        "available": True,
+        "outside_window": outside_window,
+        "wan_counter": wan_bytes,
+        "devices_total": device_bytes,
+        "remainder": remainder,
+        "remainder_percent": remainder / wan_bytes * 100 if wan_bytes else 0,
+        "note": note,
+    }
+
+
 def classify_flow(row, settings):
     amount = float(row["octets"] or 0)
     if row["if"] == settings["lan_interface"] and row["direction"] == "out":
@@ -454,6 +530,22 @@ def attribution_rows(external, attributed, names, ident=None):
     return rows
 
 
+def build_reconciliation(settings, start, is_date, period, device_bytes):
+    interfaces = list(settings["providers"])
+    end = start if is_date else dt.date.today()
+    day_total = wan_counter(interfaces, start, end)
+    single_day = is_date or period == "today"
+    outside = 0
+    if single_day and day_total is not None:
+        # The flow table's "today" is the UTC date; compare against that window.
+        utc_day = dt.datetime.now(dt.timezone.utc).date() if period == "today" else start
+        aligned = wan_counter_utc_day(interfaces, utc_day)
+        if aligned is not None:
+            outside = max(0, day_total - aligned)
+            day_total = aligned
+    return reconciliation(day_total, device_bytes, single_day, outside)
+
+
 def report(period):
     settings, static_names = settings_and_names()
     if not settings["enabled"]:
@@ -509,7 +601,14 @@ def report(period):
             classified = classify_flow(row, settings)
             if classified:
                 (provider_flows if classified["scope"] == "provider" else external_flows).append(classified)
-    host_rows = sorted(hosts, key=lambda item: item["total"], reverse=True)[: settings["top_limit"]]
+    external_by_host = {}
+    for flow in external_flows:
+        external_by_host[flow["host"]] = external_by_host.get(flow["host"], 0) + flow["amount"]
+    for item in hosts:
+        # "total" is ntopng's figure and includes LAN-to-LAN traffic. "wan_total" is
+        # internet-bound flow bytes only, which is what costs quota.
+        item["wan_total"] = external_by_host.get(item["ip"], 0)
+    host_rows = sorted(hosts, key=lambda item: (item["wan_total"], item["total"]), reverse=True)[: settings["top_limit"]]
 
     mappings = domain_map() if settings["domain_enabled"] else {}
     domains = {}
@@ -587,12 +686,12 @@ def report(period):
         "hosts": host_rows,
         "domains": domain_rows[: settings["top_limit"]],
         "hosts_note": (
-            "hosts totals come from ntopng and include LAN-to-LAN traffic, so this ranking "
-            "is not the same as 'who used the WAN quota'. Use device_attribution[].external "
-            "for that; the two orders can differ."
+            "hosts[].total comes from ntopng and includes LAN-to-LAN traffic. "
+            "hosts[].wan_total is internet-bound traffic only, and the list is ordered by it."
         ),
         "device_domains": matrix_rows,
         "device_attribution": attribution_rows(device_external, device_attributed, names, ident),
+        "reconciliation": build_reconciliation(settings, start, is_date, period, sum(device_external.values())),
         "transports": [
             {"name": key, "total": amount}
             for key, amount in sorted(transports.items(), key=lambda item: item[1], reverse=True)

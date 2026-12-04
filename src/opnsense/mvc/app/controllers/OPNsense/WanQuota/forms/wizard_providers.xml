@@ -55,6 +55,18 @@
         <help>The baseline applies only to this cycle and expires automatically afterward.</help>
     </field>
     <field>
+        <id>wanquota.general.provider1_topup_gb</id>
+        <label>Provider 1 extra quota this cycle (GB)</label>
+        <type>text</type>
+        <help>Provider 1: A one-off top-up bought from the ISP. It is added to the allowance for the cycle below only, and expires automatically when the cycle renews.</help>
+    </field>
+    <field>
+        <id>wanquota.general.provider1_topup_cycle</id>
+        <label>Provider 1 top-up cycle start (YYYY-MM-DD)</label>
+        <type>text</type>
+        <help>Provider 1: The cycle start date the top-up belongs to. The top-up is ignored for any other cycle.</help>
+    </field>
+    <field>
         <id>wanquota.general.provider2_enabled</id>
         <label>Enable provider 2</label>
         <type>checkbox</type>
@@ -107,6 +119,18 @@
         <label>Provider 2 baseline cycle start (YYYY-MM-DD)</label>
         <type>text</type>
         <help>Provider 2: The cycle start date the baseline applies to, as YYYY-MM-DD. The baseline is ignored for any other cycle.</help>
+    </field>
+    <field>
+        <id>wanquota.general.provider2_topup_gb</id>
+        <label>Provider 2 extra quota this cycle (GB)</label>
+        <type>text</type>
+        <help>Provider 2: A one-off top-up bought from the ISP. It is added to the allowance for the cycle below only, and expires automatically when the cycle renews.</help>
+    </field>
+    <field>
+        <id>wanquota.general.provider2_topup_cycle</id>
+        <label>Provider 2 top-up cycle start (YYYY-MM-DD)</label>
+        <type>text</type>
+        <help>Provider 2: The cycle start date the top-up belongs to. The top-up is ignored for any other cycle.</help>
     </field>
     <field>
         <id>wanquota.general.provider3_enabled</id>
@@ -163,6 +187,18 @@
         <help>Provider 3: The cycle start date the baseline applies to, as YYYY-MM-DD. The baseline is ignored for any other cycle.</help>
     </field>
     <field>
+        <id>wanquota.general.provider3_topup_gb</id>
+        <label>Provider 3 extra quota this cycle (GB)</label>
+        <type>text</type>
+        <help>Provider 3: A one-off top-up bought from the ISP. It is added to the allowance for the cycle below only, and expires automatically when the cycle renews.</help>
+    </field>
+    <field>
+        <id>wanquota.general.provider3_topup_cycle</id>
+        <label>Provider 3 top-up cycle start (YYYY-MM-DD)</label>
+        <type>text</type>
+        <help>Provider 3: The cycle start date the top-up belongs to. The top-up is ignored for any other cycle.</help>
+    </field>
+    <field>
         <id>wanquota.general.provider4_enabled</id>
         <label>Enable provider 4</label>
         <type>checkbox</type>
@@ -215,5 +251,17 @@
         <label>Provider 4 baseline cycle start (YYYY-MM-DD)</label>
         <type>text</type>
         <help>Provider 4: The cycle start date the baseline applies to, as YYYY-MM-DD. The baseline is ignored for any other cycle.</help>
+    </field>
+    <field>
+        <id>wanquota.general.provider4_topup_gb</id>
+        <label>Provider 4 extra quota this cycle (GB)</label>
+        <type>text</type>
+        <help>Provider 4: A one-off top-up bought from the ISP. It is added to the allowance for the cycle below only, and expires automatically when the cycle renews.</help>
+    </field>
+    <field>
+        <id>wanquota.general.provider4_topup_cycle</id>
+        <label>Provider 4 top-up cycle start (YYYY-MM-DD)</label>
+        <type>text</type>
+        <help>Provider 4: The cycle start date the top-up belongs to. The top-up is ignored for any other cycle.</help>
     </field>
 </form>

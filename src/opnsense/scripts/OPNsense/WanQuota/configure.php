@@ -45,7 +45,8 @@ function writable_fields(): array
     $fields = WRITABLE;
     foreach (range(1, 4) as $index) {
         foreach (['enabled', 'name', 'interface', 'quota_gb', 'cycle_day',
-                  'warning_percent', 'cycle_cost', 'baseline_gb', 'baseline_cycle'] as $suffix) {
+                  'warning_percent', 'cycle_cost', 'baseline_gb', 'baseline_cycle',
+                  'topup_gb', 'topup_cycle'] as $suffix) {
             $fields[] = "provider{$index}_{$suffix}";
         }
     }

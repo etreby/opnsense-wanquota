@@ -70,6 +70,8 @@ def configuration():
             "cycle_cost": bounded_int(text(settings, f"provider{index}_cycle_cost", 0), 0, 0, 1000000),
             "baseline_gb": bounded_int(text(settings, f"provider{index}_baseline_gb", 0), 0, 0, 100000),
             "baseline_cycle": text(settings, f"provider{index}_baseline_cycle", ""),
+            "topup_gb": bounded_int(text(settings, f"provider{index}_topup_gb", 0), 0, 0, 100000),
+            "topup_cycle": text(settings, f"provider{index}_topup_cycle", ""),
         })
     return enabled, providers
 
@@ -187,7 +189,12 @@ def provider_summary(provider, today):
     tx = sum(row["tx"] for _, row in relevant)
     baseline = provider.get("baseline_gb", 0) * 1_000_000_000 if provider.get("baseline_cycle") == start.isoformat() else 0
     used = rx + tx + baseline
-    quota = provider["quota_gb"] * 1_000_000_000
+    # A top-up is extra allowance bought for one cycle. Like the baseline it is
+    # stamped with the cycle it belongs to and stops counting when that cycle
+    # ends, so the plan allowance never has to be edited and reset by hand.
+    topup = provider.get("topup_gb", 0) * 1_000_000_000 if provider.get("topup_cycle") == start.isoformat() else 0
+    base_quota = provider["quota_gb"] * 1_000_000_000
+    quota = base_quota + topup
     remaining = max(0, quota - used)
     elapsed = max(1, (today - start).days + 1)
     days_left = max(0, (end - today).days)
@@ -235,6 +242,8 @@ def provider_summary(provider, today):
         "rx": rx,
         "tx": tx,
         "baseline": baseline,
+        "base_quota": base_quota,
+        "topup": topup,
         "used": used,
         "remaining": remaining,
         "percent": percent,

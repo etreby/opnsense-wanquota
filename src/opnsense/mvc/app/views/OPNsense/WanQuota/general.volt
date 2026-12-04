@@ -826,7 +826,7 @@ function providerBySlot(slot) {
 function quotaEditor(p) {
     return `<div class="wq-quota-edit" id="quotaEdit${p.slot}" style="display:none">
         <div class="wq-quota-field">
-            <label>{{ lang._("Total allowance this cycle (GB)") }}</label>
+            <label>{{ lang._("Plan allowance per cycle (GB)") }}</label>
             <input type="number" class="form-control wq-quota-input" data-slot="${p.slot}"
                    id="quotaAllowance${p.slot}" min="1" max="100000" step="1" value="${Number(p.quota_gb)}">
         </div>
@@ -839,7 +839,47 @@ function quotaEditor(p) {
         <button type="button" class="btn btn-primary btn-sm wq-quota-save" data-slot="${p.slot}">{{ lang._("Save") }}</button>
         <button type="button" class="btn btn-default btn-sm wq-quota-cancel" data-slot="${p.slot}">{{ lang._("Cancel") }}</button>
         <span class="wq-muted" id="quotaStatus${p.slot}"></span>
+        ${topupEditor(p)}
     </div>`;
+}
+/* Extra quota bought on top of the plan for the current cycle only. Stored
+ * apart from the plan allowance and stamped with the cycle start, so it lapses
+ * by itself at renewal instead of needing someone to put the allowance back. */
+function topupGb(p) { return Number(p.topup || 0) / 1e9; }
+function topupEditor(p) {
+    const current = topupGb(p);
+    return `<div class="wq-quota-topup" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(148,163,184,.22)">
+        <div class="wq-quota-field">
+            <label>{{ lang._("Add extra quota to this cycle (GB)") }}</label>
+            <input type="number" class="form-control" id="topupAdd${p.slot}" min="1" max="100000" step="1" placeholder="30">
+        </div>
+        <div class="wq-muted" style="margin:4px 0 6px">${current > 0
+            ? '{{ lang._("Current top-up") }}: <b>+' + current.toFixed(0) + ' GB</b> {{ lang._("until") }} ' + esc(p.end)
+            : '{{ lang._("No top-up this cycle. It expires automatically on") }} ' + esc(p.end) + '.'}</div>
+        <button type="button" class="btn btn-success btn-sm wq-topup-add" data-slot="${p.slot}">{{ lang._("Add top-up") }}</button>
+        ${current > 0 ? `<button type="button" class="btn btn-default btn-sm wq-topup-clear" data-slot="${p.slot}">{{ lang._("Remove top-up") }}</button>` : ''}
+        <span class="wq-muted" id="topupStatus${p.slot}"></span>
+    </div>`;
+}
+function saveTopup(slot, totalGb) {
+    const p = providerBySlot(slot);
+    if (!p) return;
+    const status = $('#topupStatus' + slot);
+    const fields = {};
+    fields['provider' + slot + '_topup_gb'] = String(Math.max(0, Math.round(totalGb)));
+    fields['provider' + slot + '_topup_cycle'] = totalGb > 0 ? p.start : '';
+    $('.wq-topup-add[data-slot="' + slot + '"], .wq-topup-clear[data-slot="' + slot + '"]').prop('disabled', true);
+    status.text('{{ lang._("Saving...") }}');
+    ajaxCall('/api/wanquota/settings/set', {wanquota: {general: fields}}, function(result) {
+        $('.wq-topup-add[data-slot="' + slot + '"], .wq-topup-clear[data-slot="' + slot + '"]').prop('disabled', false);
+        if (!result || result.result !== 'saved') {
+            const problems = Object.values((result || {}).validations || {});
+            status.html('<span class="wq-quota-warn">'
+                + esc(problems.length ? problems.join(' ') : '{{ lang._("Save failed") }}') + '</span>');
+            return;
+        }
+        refreshReports();
+    });
 }
 function renderQuotaPreview(slot) {
     const p = providerBySlot(slot);
@@ -852,7 +892,7 @@ function renderQuotaPreview(slot) {
         return;
     }
     const measured = measuredThisCycle(p);
-    const raw = allowance - left - measured;
+    const raw = allowance + topupGb(p) - left - measured;
     const baseline = Math.max(0, Math.round(raw));
     let html = '{{ lang._("Measured here since") }} ' + esc(p.first_seen || p.start) + ': <b>'
              + measured.toFixed(2) + ' GB</b>. {{ lang._("Baseline for the days before that") }}: <b>'
@@ -863,7 +903,7 @@ function renderQuotaPreview(slot) {
         // clamping to zero and reporting a total nobody can account for.
         html += '<span class="wq-quota-warn">' + left.toFixed(2) + ' GB left plus '
              +  measured.toFixed(2) + ' GB measured is ' + Math.abs(raw).toFixed(2)
-             +  ' GB past an allowance of ' + allowance
+             +  ' GB past an allowance of ' + (allowance + topupGb(p))
              +  ' GB. {{ lang._("Saving records a zero baseline; check the allowance.") }}</span>';
     }
     target.html(html);
@@ -880,7 +920,8 @@ function saveQuota(slot) {
     }
     const fields = {};
     fields['provider' + slot + '_quota_gb'] = String(allowance);
-    fields['provider' + slot + '_baseline_gb'] = String(Math.max(0, Math.round(allowance - left - measuredThisCycle(p))));
+    // The ISP's "left" figure already includes any top-up bought this cycle.
+    fields['provider' + slot + '_baseline_gb'] = String(Math.max(0, Math.round(allowance + topupGb(p) - left - measuredThisCycle(p))));
     // A baseline only counts for the cycle it was taken from, so it is stamped
     // with this provider's cycle start rather than left for the reader to match.
     fields['provider' + slot + '_baseline_cycle'] = p.start;
@@ -985,7 +1026,7 @@ function quotaCards(data) {
                 </div>
                 <div class="wq-ring-stats">
                     <div class="wq-metric-sm"><b>${gb(p.remaining)}</b> <span class="wq-muted" style="font-size:12px;font-weight:normal">left</span></div>
-                    <div class="wq-total-part" style="margin-top:2px">{{ lang._("Allowance") }}: <b>${gb(p.quota)}</b></div>
+                    <div class="wq-total-part" style="margin-top:2px">{{ lang._("Allowance") }}: <b>${gb(p.quota)}</b>${Number(p.topup||0) > 0 ? ` <span class="wq-muted" title="{{ lang._("Extra quota for this cycle only") }}">(+${gb(p.topup)} {{ lang._("top-up") }})</span>` : ''}</div>
                     <div class="wq-total-part">{{ lang._("Daily budget") }}: <b>${gb(p.daily_budget)}/day</b></div>
                     <div class="wq-muted" style="margin-top:4px"><i class="fa fa-clock-o"></i> ${esc(p.days_left)} days left</div>
                 </div>
@@ -1039,11 +1080,11 @@ function historyTable(data) {
 function consumerTable(rows, key) {
     if (!rows || !rows.length) return '<div class="alert alert-info">No traffic data is available for this period.</div>';
     let html = key === 'name'
-        ? '<table class="table table-striped"><thead><tr><th>{{ lang._('Device') }}</th><th>{{ lang._('Download') }}</th><th>{{ lang._('Upload') }}</th><th>{{ lang._('Total') }}</th></tr></thead><tbody>'
+        ? '<table class="table table-striped"><thead><tr><th>{{ lang._('Device') }}</th><th title="Internet-bound traffic only. This is what counts against the quota.">{{ lang._('Internet (quota)') }}</th><th title="Includes traffic to other devices on your LAN">{{ lang._('Download, incl. LAN') }}</th><th title="Includes traffic to other devices on your LAN">{{ lang._('Upload, incl. LAN') }}</th><th title="Includes traffic to other devices on your LAN">{{ lang._('Total, incl. LAN') }}</th></tr></thead><tbody>'
         : '<table class="table table-striped"><thead><tr><th>{{ lang._('Attributed domain') }}</th><th>{{ lang._('Observed IPs') }}</th><th>{{ lang._('Attributed total') }}</th></tr></thead><tbody>';
     for (const row of rows) {
         if (key === 'name') {
-            html += `<tr><td><a href="#" class="wq-drill" data-drill="device" data-value='${esc(row.ip)}' title="Show the sites this device used"><b>${esc(row.name)}</b></a><br><small>${esc(row.ip)}</small></td><td>${gb(row.download)}</td><td>${gb(row.upload)}</td><td><b>${gb(row.total)}</b></td></tr>`;
+            html += `<tr><td><a href="#" class="wq-drill" data-drill="device" data-value='${esc(row.ip)}' title="Show the sites this device used"><b>${esc(row.name)}</b></a><br><small>${esc(row.ip)}</small></td><td><b>${gb(row.wan_total||0)}</b></td><td>${gb(row.download)}</td><td>${gb(row.upload)}</td><td class="text-muted">${gb(row.total)}</td></tr>`;
         } else {
             html += `<tr><td><a href="#" class="wq-drill" data-drill="domain" data-value='${esc(row.domain)}' title="Show the devices that used this site"><b>${esc(row.domain)}</b></a> <a href="#" class="wq-drill wq-muted" data-drill="explain" data-value='${esc(row.domain)}' title="Identify this domain">{{ lang._('why?') }}</a></td><td>${row.ip_count}</td><td><b>${gb(row.total)}</b></td></tr>`;
         }
@@ -1881,7 +1922,7 @@ const FIELD_DEPENDENCIES = {
     consumers_enabled: ['top_limit'],
 };
 const PROVIDER_FIELDS = ['name', 'interface', 'quota_gb', 'cycle_day', 'warning_percent',
-                         'cycle_cost', 'baseline_gb', 'baseline_cycle'];
+                         'cycle_cost', 'baseline_gb', 'baseline_cycle', 'topup_gb', 'topup_cycle'];
 for (let slot = 1; slot <= 4; slot++) {
     FIELD_DEPENDENCIES['provider' + slot + '_enabled'] =
         PROVIDER_FIELDS.map(suffix => 'provider' + slot + '_' + suffix);
@@ -3325,6 +3366,10 @@ function refreshConsumers() {
         currentConsumerData = data;
         renderConsumerCharts(data);
         $('#hostConsumers').html(consumerTable(data.hosts, 'name'));
+        const rec = data.reconciliation;
+        if (rec && rec.available) {
+            $('#hostConsumers').append(`<div class="alert alert-info"><b>Reconciliation:</b> the WAN counter shows ${gb(rec.wan_counter)}; devices account for ${gb(rec.devices_total)}; the remaining ${gb(rec.remainder)} (${Number(rec.remainder_percent).toFixed(0)}%) is router traffic and flows not captured.${rec.outside_window?` A further ${gb(rec.outside_window)} was moved before the flow day starts and is not in these figures.`:''}<br><small>${esc(rec.note)}</small></div>`);
+        }
         $('#domainConsumers').html(consumerTable(data.domains, 'domain'));
         const coverage = Number(data?.domain_attribution?.coverage_percent || 0).toFixed(1);
         $('#domainCoverage').html(`<div class="alert alert-info"><b>Domain attribution coverage: ${coverage}%</b><br><small>${esc(data?.domain_attribution?.method || '')}. Encrypted DNS, VPNs, ECH, shared CDN IPs, and uncached answers can remain unattributed.</small></div>`);
@@ -3748,6 +3793,19 @@ $(document).ready(function() {
     });
     $('#quotaCards').on('input', '.wq-quota-input', function() { renderQuotaPreview($(this).data('slot')); });
     $('#quotaCards').on('click', '.wq-quota-save', function() { saveQuota($(this).data('slot')); });
+    $('#quotaCards').on('click', '.wq-topup-add', function() {
+        const slot = $(this).data('slot'), p = providerBySlot(slot);
+        const add = Math.round(Number($('#topupAdd' + slot).val()));
+        if (!p || !(add >= 1)) {
+            $('#topupStatus' + slot).html('<span class="wq-quota-warn">{{ lang._("Enter at least 1 GB.") }}</span>');
+            return;
+        }
+        // Several top-ups in one cycle add up; one left over from an earlier cycle does not.
+        saveTopup(slot, topupGb(p) + add);
+    });
+    $('#quotaCards').on('click', '.wq-topup-clear', function() {
+        if (confirm('{{ lang._("Remove the extra quota from this cycle?") }}')) saveTopup($(this).data('slot'), 0);
+    });
     $('#quotaCards').on('click', '.wq-quota-cancel', function() {
         const slot = $(this).data('slot');
         $('#quotaEdit' + slot).hide();

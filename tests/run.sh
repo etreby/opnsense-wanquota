@@ -458,7 +458,8 @@ block = source[source.index("const WRITABLE = ["):source.index("];")]
 writable = set(re.findall(r"'([a-z0-9_]+)'", block))
 for index in range(1, 5):
     for suffix in ("enabled", "name", "interface", "quota_gb", "cycle_day",
-                   "warning_percent", "cycle_cost", "baseline_gb", "baseline_cycle"):
+                   "warning_percent", "cycle_cost", "baseline_gb", "baseline_cycle",
+                   "topup_gb", "topup_cycle"):
         writable.add(f"provider{index}_{suffix}")
 model = (root / "src/opnsense/mvc/app/models/OPNsense/WanQuota/WanQuota.xml").read_text()
 general = model[model.index("<general>"):model.index("</general>")]
@@ -772,7 +773,8 @@ def body_of(name):
 # itself. Asking for a baseline directly is the thing this replaced: nobody reads
 # one off a portal, and getting it wrong misstates the whole cycle.
 assert 'class="wq-kebab"' in view, "the quota card offers no way to adjust the allowance"
-assert "allowance - left - measuredThisCycle(p)" in view, "the baseline is no longer derived from allowance and remaining"
+assert "allowance + topupGb(p) - left - measuredThisCycle(p)" in view, "the baseline is no longer derived from allowance, top-up and remaining"
+assert "_topup_cycle'] = totalGb > 0 ? p.start" in view, "a saved top-up is not stamped with the cycle it belongs to"
 # A baseline only applies to the cycle it was taken from; report.py compares it
 # against the cycle start, so an unstamped baseline is silently ignored.
 assert "_baseline_cycle'] = p.start" in view, "the saved baseline is not stamped with the cycle it belongs to"

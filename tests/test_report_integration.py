@@ -158,6 +158,66 @@ class ConsumerReportTests(unittest.TestCase):
         self.assertIn(("TRUENAS", "cdn.example", 600), pairs)
         self.assertIn(("Laptop", "pkg.example", 200), pairs)
 
+    def test_wan_total_excludes_lan_and_orders_the_list(self):
+        # Laptop has less ntopng traffic (100) than TRUENAS (1000) but is the only one
+        # talking to the internet, so it must rank first by internet use.
+        self.set_flows([
+            {"if": "em0", "direction": "out", "src_addr": "192.168.1.20",
+             "dst_addr": "198.51.100.6", "octets": 500},
+            {"if": "em0", "direction": "out", "src_addr": "192.168.1.10",
+             "dst_addr": "192.168.1.20", "octets": 9000},
+        ])
+        result = CONSUMERS.report("thirty")
+        self.assertEqual([h["name"] for h in result["hosts"]], ["Laptop", "TRUENAS"])
+        by_ip = {h["ip"]: h for h in result["hosts"]}
+        self.assertEqual(by_ip["192.168.1.20"]["wan_total"], 500)
+        self.assertEqual(by_ip["192.168.1.10"]["wan_total"], 0)
+        # the ntopng figure is left alone
+        self.assertEqual(by_ip["192.168.1.10"]["total"], 1000)
+
+    def test_reconciliation_reports_the_unattributed_remainder(self):
+        self.set_flows([
+            {"if": "em0", "direction": "out", "src_addr": "192.168.1.20",
+             "dst_addr": "198.51.100.6", "octets": 600},
+        ])
+        saved = CONSUMERS.wan_counter
+        CONSUMERS.wan_counter = lambda interfaces, start, end: 1000
+        try:
+            rec = CONSUMERS.report("thirty")["reconciliation"]
+        finally:
+            CONSUMERS.wan_counter = saved
+        self.assertTrue(rec["available"])
+        self.assertEqual((rec["wan_counter"], rec["devices_total"], rec["remainder"]), (1000, 600, 400))
+        self.assertAlmostEqual(rec["remainder_percent"], 40.0)
+
+    def test_utc_day_window_counts_only_hours_inside_it(self):
+        import json as _json
+        rows = [{"date": {"year": 2026, "month": 12, "day": 4}, "time": {"hour": h, "minute": 0},
+                 "rx": 100, "tx": 10} for h in range(0, 6)]
+        document = _json.dumps({"interfaces": [{"traffic": {"hour": rows}}]})
+        saved = CONSUMERS.subprocess.check_output
+        CONSUMERS.subprocess.check_output = lambda *a, **k: document
+        try:
+            import os, time
+            old_tz = os.environ.get("TZ")
+            os.environ["TZ"] = "Africa/Cairo"; time.tzset()
+            total = CONSUMERS.wan_counter_utc_day(["igb0"], CONSUMERS.dt.date(2026, 12, 4))
+        finally:
+            CONSUMERS.subprocess.check_output = saved
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+        # Cairo is UTC+2 in December: local hours 0 and 1 belong to 3 Dec UTC, 2-5 to 4 Dec.
+        self.assertEqual(total, 4 * 110)
+
+    def test_reconciliation_never_goes_negative_or_invents_a_zero(self):
+        self.assertEqual(CONSUMERS.reconciliation(100, 150, False)["remainder"], 0)
+        self.assertFalse(CONSUMERS.reconciliation(None, 150, False)["available"])
+        self.assertIn("UTC", CONSUMERS.reconciliation(100, 50, True, 30)["note"])
+        self.assertEqual(CONSUMERS.reconciliation(100, 50, True, 30)["outside_window"], 30)
+
     def test_unmapped_destination_counts_as_unattributed(self):
         self.set_flows([
             {"if": "em0", "direction": "out", "src_addr": "192.168.1.10",
@@ -347,6 +407,31 @@ class SummaryTests(unittest.TestCase):
         self.assertNotIn("is a floor", item["projection_note"])
         # It must not still be asking for the baseline that is already set.
         self.assertNotIn("enter the usage your ISP reports", item["projection_note"])
+
+    def test_a_topup_adds_to_the_allowance_for_its_own_cycle_only(self):
+        import datetime as dt
+        today = dt.date.today()
+        start = today.replace(day=1)
+        REPORT.vnstat_rows = self.rows_for([(today, 10_000_000_000)])
+        _, providers = REPORT.configuration()
+        provider = dict(providers[0], quota_gb=400, topup_gb=30, topup_cycle=start.isoformat())
+        item = REPORT.provider_summary(provider, today)
+        self.assertEqual(item["base_quota"], 400_000_000_000)
+        self.assertEqual(item["topup"], 30_000_000_000)
+        self.assertEqual(item["quota"], 430_000_000_000)
+        self.assertEqual(item["remaining"], 420_000_000_000)
+        # Usage is untouched by a top-up; only the allowance grows.
+        self.assertEqual(item["used"], 10_000_000_000)
+
+    def test_a_topup_from_an_earlier_cycle_has_lapsed(self):
+        import datetime as dt
+        today = dt.date.today()
+        REPORT.vnstat_rows = self.rows_for([(today, 1_000_000_000)])
+        _, providers = REPORT.configuration()
+        provider = dict(providers[0], quota_gb=400, topup_gb=30, topup_cycle="2000-01-01")
+        item = REPORT.provider_summary(provider, today)
+        self.assertEqual(item["topup"], 0)
+        self.assertEqual(item["quota"], 400_000_000_000)
 
     def test_a_provider_carries_the_config_slot_it_came_from(self):
         _, providers = REPORT.configuration()

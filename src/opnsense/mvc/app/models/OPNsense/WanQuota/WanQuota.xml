@@ -1,7 +1,7 @@
 <model>
     <mount>//OPNsense/WanQuota</mount>
     <description>WAN quota reporting configuration</description>
-    <version>1.6.0</version>
+    <version>1.7.0</version>
     <items>
         <general>
             <enabled type="BooleanField">
@@ -38,6 +38,8 @@
             <provider1_cycle_cost type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>1000000</MaximumValue></provider1_cycle_cost>
             <provider1_baseline_gb type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>100000</MaximumValue></provider1_baseline_gb>
             <provider1_baseline_cycle type="TextField"><Default></Default></provider1_baseline_cycle>
+            <provider1_topup_gb type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>100000</MaximumValue></provider1_topup_gb>
+            <provider1_topup_cycle type="TextField"><Default></Default><Mask>/^(\d{4}-\d{2}-\d{2})?$/</Mask><ValidationMessage>Top-up cycle must be YYYY-MM-DD.</ValidationMessage></provider1_topup_cycle>
             <provider2_enabled type="BooleanField"><Default>1</Default><Required>Y</Required></provider2_enabled>
             <provider2_name type="TextField">
                 <Default>ISP 2</Default>
@@ -68,6 +70,8 @@
             <provider2_cycle_cost type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>1000000</MaximumValue></provider2_cycle_cost>
             <provider2_baseline_gb type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>100000</MaximumValue></provider2_baseline_gb>
             <provider2_baseline_cycle type="TextField"><Default></Default></provider2_baseline_cycle>
+            <provider2_topup_gb type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>100000</MaximumValue></provider2_topup_gb>
+            <provider2_topup_cycle type="TextField"><Default></Default><Mask>/^(\d{4}-\d{2}-\d{2})?$/</Mask><ValidationMessage>Top-up cycle must be YYYY-MM-DD.</ValidationMessage></provider2_topup_cycle>
             <provider3_enabled type="BooleanField"><Default>0</Default><Required>Y</Required></provider3_enabled>
             <provider3_name type="TextField"><Default>ISP 3</Default><Required>Y</Required></provider3_name>
             <provider3_interface type="InterfaceField"><Default>wan</Default><Required>Y</Required></provider3_interface>
@@ -77,6 +81,8 @@
             <provider3_cycle_cost type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>1000000</MaximumValue></provider3_cycle_cost>
             <provider3_baseline_gb type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>100000</MaximumValue></provider3_baseline_gb>
             <provider3_baseline_cycle type="TextField"><Default></Default></provider3_baseline_cycle>
+            <provider3_topup_gb type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>100000</MaximumValue></provider3_topup_gb>
+            <provider3_topup_cycle type="TextField"><Default></Default><Mask>/^(\d{4}-\d{2}-\d{2})?$/</Mask><ValidationMessage>Top-up cycle must be YYYY-MM-DD.</ValidationMessage></provider3_topup_cycle>
             <provider4_enabled type="BooleanField"><Default>0</Default><Required>Y</Required></provider4_enabled>
             <provider4_name type="TextField"><Default>ISP 4</Default><Required>Y</Required></provider4_name>
             <provider4_interface type="InterfaceField"><Default>wan</Default><Required>Y</Required></provider4_interface>
@@ -86,6 +92,8 @@
             <provider4_cycle_cost type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>1000000</MaximumValue></provider4_cycle_cost>
             <provider4_baseline_gb type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>100000</MaximumValue></provider4_baseline_gb>
             <provider4_baseline_cycle type="TextField"><Default></Default></provider4_baseline_cycle>
+            <provider4_topup_gb type="NumericField"><Default>0</Default><Required>Y</Required><MinimumValue>0</MinimumValue><MaximumValue>100000</MaximumValue></provider4_topup_gb>
+            <provider4_topup_cycle type="TextField"><Default></Default><Mask>/^(\d{4}-\d{2}-\d{2})?$/</Mask><ValidationMessage>Top-up cycle must be YYYY-MM-DD.</ValidationMessage></provider4_topup_cycle>
             <consumers_enabled type="BooleanField">
                 <Default>1</Default>
                 <Required>Y</Required>
