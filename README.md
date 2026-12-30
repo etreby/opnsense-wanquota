@@ -120,17 +120,17 @@ Before installing `os-wanquota`, ensure the following packages and services are 
 
 ### Method 1: Install Pre-Built Binary Package (Fastest)
 
-If you have downloaded the release package (`os-wanquota-0.23_1.pkg`):
+If you have downloaded the release package (`os-wanquota-0.24.pkg`):
 
 1. **Transfer the package to your OPNsense firewall**:
    ```bash
-   scp os-wanquota-0.23_1.pkg root@<opnsense-ip>:/tmp/
+   scp os-wanquota-0.24.pkg root@<opnsense-ip>:/tmp/
    ```
 
 2. **Log into OPNsense via SSH or console and install**:
    ```bash
    ssh root@<opnsense-ip>
-   pkg add -f /tmp/os-wanquota-0.23_1.pkg
+   pkg add -f /tmp/os-wanquota-0.24.pkg
    ```
 
 3. **Initialize the plugin runtime & firewall rules**:
@@ -167,11 +167,11 @@ If you are developing or compiling directly from this repository:
    ```bash
    make package
    ```
-   The built package will be located at `work/pkg/os-wanquota-0.23_1.pkg`.
+   The built package will be located at `work/pkg/os-wanquota-0.24.pkg`.
 
 4. **Install on the firewall**:
    ```bash
-   pkg add -f work/pkg/os-wanquota-0.23_1.pkg
+   pkg add -f work/pkg/os-wanquota-0.24.pkg
    php /usr/local/opnsense/scripts/OPNsense/WanQuota/setup.php
    ```
 
@@ -264,6 +264,11 @@ Temporary policy overrides are available from the Intelligence tab. They expire
 after 1–168 hours and remain advisory while enforcement is disabled or dry-run.
 The emergency reserve and four configurable percentage thresholds determine when
 the plugin recommends deprioritizing, failing over, or cutting off a provider.
+The deprioritize and failover thresholds act only when the allowance would not last
+to renewal at the measured daily rate (the higher of the finished days' average and
+the last 24 hours, with at least three finished days on record): with a large top-up, 90% used can still leave
+more than the remaining days could spend. The cutoff threshold and the reserve ignore
+the rate, and the reserve also outranks a manual override.
 All routing changes are reversible and the original gateway settings are retained.
 
 The authenticated OPNsense API exposes intelligence JSON at
@@ -537,6 +542,13 @@ Three constraints keep it safe:
   anything is written, so a run that computes the same answer saves no configuration
   and reloads no filter. Without that a five-minute schedule would rewrite the
   configuration 288 times a day.
+
+**The plan is checked against real traffic.** A weight in the configuration does not
+prove that connections use it: a LAN rule without a gateway, placed above the balanced
+rules, matches first and the weights are never consulted. While the balance is live,
+the plugin compares each link's share of the last six hours of traffic with its planned
+share, and warns on the Intelligence tab and the WAN Balance widget when a link planned
+for at least 20% carries less than a quarter of that. It only reports; it changes nothing.
 
 Off and dry-run by default, like everything here that changes how traffic flows.
 **Apply now** writes the plan once whatever dry-run says, and **Revert weights**

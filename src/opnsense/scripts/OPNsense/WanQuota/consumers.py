@@ -3,6 +3,7 @@
 
 import csv
 import datetime as dt
+import fcntl
 import glob
 import ipaddress
 import json
@@ -12,6 +13,8 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 
@@ -23,6 +26,9 @@ NTOP_RRD_PATTERN = "/var/db/ntopng/*/rrd"
 DNSMASQ_LEASES = "/var/db/dnsmasq.leases"
 KEA_LEASES = "/var/db/kea/kea-leases4.csv"
 ARP_COMMAND = ["/usr/sbin/arp", "-an"]
+# A thirty-day report needs over 2 GB, and every open dashboard asks for one.
+REPORT_CACHE_SECONDS = 600
+REPORT_LOCK_WAIT_SECONDS = 100
 
 
 def dnsmasq_leases(path=None):
@@ -707,6 +713,76 @@ def report(period):
     }
 
 
+def read_cached_report(path, max_age=None):
+    """Return today's cached report, or None. max_age=None accepts any age today."""
+    try:
+        modified = os.stat(path).st_mtime
+        if dt.date.fromtimestamp(modified) != dt.date.today():
+            return None
+        if max_age is not None and not 0 <= time.time() - modified < max_age:
+            return None
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def prune_report_cache(max_age=2 * 86400):
+    """Reports for single dates are cached too, and would otherwise pile up."""
+    for path in glob.glob(os.path.join(STATE_DIR, "consumers-cache-*.json")):
+        try:
+            if time.time() - os.stat(path).st_mtime > max_age:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+def cached_report(period):
+    """Build one report at a time and share the result between callers.
+
+    The command line and the dashboards use this. Quota enforcement and blocking
+    call report() directly and still get a fresh calculation.
+    """
+    path = os.path.join(STATE_DIR, f"consumers-cache-{period}.json")
+    cached = read_cached_report(path, REPORT_CACHE_SECONDS)
+    if cached is not None:
+        return cached
+    try:
+        os.makedirs(STATE_DIR, mode=0o750, exist_ok=True)
+        lock_file = open(os.path.join(STATE_DIR, "consumers.lock"), "a", encoding="utf-8")
+    except OSError:
+        return report(period)  # no state directory: slower, but still an answer
+    with lock_file as lock:
+        deadline = time.monotonic() + REPORT_LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                stale = read_cached_report(path)
+                if stale is not None:
+                    return stale
+                if time.monotonic() >= deadline:
+                    return {"status": "busy", "period": period, "hosts": [], "domains": []}
+                time.sleep(0.5)
+        cached = read_cached_report(path, REPORT_CACHE_SECONDS)
+        if cached is not None:
+            return cached
+        result = report(period)
+        failed = (result.get("domain_attribution") or {}).get("error")
+        if result.get("status") != "disabled" and not failed:
+            descriptor, temporary = tempfile.mkstemp(dir=STATE_DIR, prefix=".consumers-cache-")
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    json.dump(result, handle, separators=(",", ":"))
+                os.replace(temporary, path)
+                prune_report_cache()
+            except OSError:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+        return result
+
+
 def main():
     if "collect-dns" in sys.argv:
         result = collect_dns()
@@ -720,7 +796,7 @@ def main():
                     break
         if period is None:
             period = settings_and_names()[0]["default_period"]
-        result = report(period)
+        result = cached_report(period)
     print(json.dumps(result, separators=(",", ":")))
 
 

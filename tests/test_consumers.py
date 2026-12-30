@@ -1,8 +1,12 @@
 import datetime as dt
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 
 SOURCE = Path(__file__).parents[1] / "src/opnsense/scripts/OPNsense/WanQuota/consumers.py"
@@ -40,6 +44,45 @@ class ConsumerHelpersTests(unittest.TestCase):
         row = {"if": "wan0", "direction": "in", "src_addr": "198.51.100.10", "dst_addr": "192.0.2.20", "octets": 900}
         result = CONSUMERS.classify_flow(row, settings)
         self.assertEqual((result["scope"], result["provider"], result["host"]), ("provider", "wan0", "192.0.2.20"))
+
+
+class CachedReportTests(unittest.TestCase):
+    """Several dashboards at once must share one expensive report."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(); self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        patcher = mock.patch.object(CONSUMERS, "STATE_DIR", self.folder)
+        patcher.start(); self.addCleanup(patcher.stop)
+
+    def test_simultaneous_callers_run_one_report(self):
+        calls = []
+        def slow(period):
+            calls.append(period); time.sleep(0.2)
+            return {"status": "ok", "period": period}
+        results = []
+        with mock.patch.object(CONSUMERS, "report", side_effect=slow):
+            threads = [threading.Thread(target=lambda: results.append(CONSUMERS.cached_report("thirty")))
+                       for _ in range(4)]
+            for thread in threads: thread.start()
+            for thread in threads: thread.join()
+        self.assertEqual(calls, ["thirty"])
+        self.assertEqual(results, [{"status": "ok", "period": "thirty"}] * 4)
+
+    def test_an_old_result_is_rebuilt(self):
+        with mock.patch.object(CONSUMERS, "report", return_value={"status": "ok"}) as report:
+            CONSUMERS.cached_report("today")
+            path = Path(self.folder) / "consumers-cache-today.json"
+            old = time.time() - CONSUMERS.REPORT_CACHE_SECONDS - 5
+            os.utime(path, (old, old))
+            CONSUMERS.cached_report("today")
+        self.assertEqual(report.call_count, 2)
+
+    def test_a_disabled_or_failed_report_is_not_cached(self):
+        for bad in ({"status": "disabled"}, {"status": "ok", "domain_attribution": {"error": "x"}}):
+            with mock.patch.object(CONSUMERS, "report", return_value=bad) as report:
+                CONSUMERS.cached_report("week"); CONSUMERS.cached_report("week")
+            self.assertEqual(report.call_count, 2)
 
 
 class MatrixCapTests(unittest.TestCase):

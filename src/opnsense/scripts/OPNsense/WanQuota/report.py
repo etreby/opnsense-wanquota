@@ -214,6 +214,10 @@ def provider_summary(provider, today):
     # overrun on a provider sitting at a third of its quota.
     rate = (rx + tx) / measured_days if measured_days else 0
     projected = used + rate * days_left
+    # The same rate over finished days only. Today counts as a whole day above, which
+    # drags the average down just after midnight and lets it climb back by evening;
+    # that is harmless in a chart and not in a routing decision.
+    finished = [row["rx"] + row["tx"] for date, row in relevant if date < today]
     if not missing_days:
         basis, note = "measured", None
     elif baseline:
@@ -251,6 +255,8 @@ def provider_summary(provider, today):
         "daily_budget": remaining / days_left if days_left else 0,
         "projected": projected,
         "daily_average": rate,
+        "completed_days": len(finished),
+        "completed_daily_average": sum(finished) / len(finished) if finished else 0,
         "elapsed_days": elapsed,
         "measured_days": measured_days,
         "missing_days": missing_days,

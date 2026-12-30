@@ -66,6 +66,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 import intelligence
@@ -73,12 +74,22 @@ import report
 
 STATE_DIR = "/var/db/wanquota"
 PLAN_PATH = os.path.join(STATE_DIR, "balance-plan.json")
+TRAFFIC_PATH = os.path.join(STATE_DIR, "balance-traffic.json")
 SHIM = "/usr/local/opnsense/scripts/OPNsense/WanQuota/balance.php"
 
 # Actions that take a provider out of the balance. The guardrail has decided this
 # link should carry less or nothing; sending it more because its cycle renews soon
 # would be the two features fighting over the same gateway.
 GUARDRAIL_EXCLUSIONS = ("failover", "cutoff")
+
+# Comparing the plan with what the links really carried. The window is long because
+# sticky connections follow a new plan slowly, and the volume floor keeps an idle night
+# from being read as a fault.
+TRAFFIC_WINDOW = 6 * 3600
+TRAFFIC_MAX_GAP = 1800
+TRAFFIC_MIN_BYTES = 1e9
+TRAFFIC_MIN_PLANNED = 0.20
+TRAFFIC_MIN_FRACTION = 0.25
 
 
 def urgency(provider, reserve_bytes=0):
@@ -340,6 +351,7 @@ def build(providers, cfg, inventory, decisions=None):
             "percent": provider.get("percent", 0),
             "urgency": urgency(provider, reserve),
             "excluded": excluded,
+            "cut_off": applied == "cutoff",
             "excluded_reason": (
                 f"the guardrail has applied {applied}; overuse takes precedence over underuse"
                 if excluded else ""),
@@ -448,12 +460,103 @@ def read_plan():
                 "note": "No balance plan has been written yet."}
 
 
+def traffic_check(history):
+    """Did the links carry what the plan gave them?
+
+    A weight in the configuration proves nothing about traffic: a LAN rule without a
+    gateway, placed above the balanced rules, takes every connection first and the
+    weights are never consulted. Each sample holds the links' byte counters and the
+    shares in force from that moment, so each interval is judged by the plan it ran under.
+    """
+    carried, expected = {}, {}
+    for before, after in zip(history, history[1:]):
+        names = set(before["bytes"])
+        if names != set(after["bytes"]) or not 0 < after["ts"] - before["ts"] <= TRAFFIC_MAX_GAP:
+            continue
+        moved = {name: after["bytes"][name] - before["bytes"][name] for name in names}
+        if min(moved.values(), default=0) < 0:
+            continue  # a counter restarted, normally because a billing cycle did
+        volume = sum(moved.values())
+        for name in names:
+            carried[name] = carried.get(name, 0) + moved[name]
+            expected[name] = expected.get(name, 0) + volume * before["share"].get(name, 0)
+    total = sum(carried.values())
+    links = {name: {"planned_percent": 100 * expected[name] / total,
+                    "actual_percent": 100 * carried[name] / total}
+             for name in sorted(carried)} if total else {}
+    if total < TRAFFIC_MIN_BYTES:
+        return {"status": "insufficient", "bytes": total, "links": links,
+                "note": "Too little traffic yet to compare with the plan."}
+    starved = [name for name, link in links.items()
+               if link["planned_percent"] >= 100 * TRAFFIC_MIN_PLANNED
+               and link["actual_percent"] < link["planned_percent"] * TRAFFIC_MIN_FRACTION]
+    if not starved:
+        return {"status": "ok", "bytes": total, "links": links, "note": "Traffic follows the plan."}
+    figures = ", ".join(f"{name} carried {links[name]['actual_percent']:.0f}% of the traffic "
+                        f"against {links[name]['planned_percent']:.0f}% planned" for name in starved)
+    return {"status": "mismatch", "bytes": total, "links": links, "note": (
+        f"{figures}. Downloads that were already running stay on their old link until they "
+        "finish. If this persists, look for a LAN rule without a gateway above the balanced rules.")}
+
+
+def planned_shares(rows):
+    """Planned shares among the links that can carry traffic at all.
+
+    A link that is down or cut off keeps a weight, and expecting traffic from it would
+    report every outage as a routing mistake.
+    """
+    usable = {row["name"]: float(row.get("share_percent") or 0)
+              for row in rows if row.get("online", True) and not row.get("cut_off")}
+    total = sum(usable.values())
+    return {row["name"]: usable.get(row["name"], 0) / total if total else 0 for row in rows}
+
+
+def record_traffic(summaries, rows, state, now=None):
+    """Add one sample and judge the window. Only a plan in force can be compared."""
+    if state == "blocked":  # often one failed inventory read: keep the history
+        return {"status": "inactive", "links": {}, "note": "The plan could not be applied."}
+    if state != "live":
+        try:
+            os.unlink(TRAFFIC_PATH)
+        except OSError:
+            pass
+        return {"status": "inactive", "links": {}, "note": "The balance is not live."}
+    now = time.time() if now is None else now
+    try:
+        with open(TRAFFIC_PATH, encoding="utf-8") as handle:
+            history = [item for item in json.load(handle)
+                       if isinstance(item.get("bytes"), dict) and isinstance(item.get("share"), dict)
+                       and 0 <= now - item["ts"] <= TRAFFIC_WINDOW]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        history = []
+    planned = planned_shares(rows)
+    history.append({"ts": now, "share": planned,
+                    "bytes": {item["name"]: item["rx"] + item["tx"]
+                              for item in summaries if item["name"] in planned}})
+    os.makedirs(STATE_DIR, mode=0o750, exist_ok=True)
+    # A unique name: the scheduled pass and a manual apply can run at the same moment.
+    descriptor, temporary = tempfile.mkstemp(dir=STATE_DIR, prefix=".balance-traffic-")
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(history, handle, separators=(",", ":"))
+    os.replace(temporary, TRAFFIC_PATH)
+    return traffic_check(history)
+
+
 def decisions_for(providers, cfg):
-    """The guardrail's current position on each provider, keyed by name."""
+    """The guardrail's current position on each provider, keyed by name.
+
+    Overrides are included: without them the balancer planned traffic for a link that
+    someone had deliberately put on standby.
+    """
     result = {}
+    intelligence.add_pace(providers)
+    try:
+        overrides = intelligence.active_overrides()
+    except Exception:
+        overrides = {}
     for provider in providers:
         try:
-            result[provider["name"]] = intelligence.policy_decision(provider, cfg)
+            result[provider["name"]] = intelligence.policy_decision(provider, cfg, overrides.get(provider["name"]))
         except Exception:
             result[provider["name"]] = {"applied": "none", "recommended": "observe"}
     return result
@@ -526,6 +629,11 @@ def run(force=False):
                 document["applied_tiers"] = apply_now(mode="tiers")
             elif release:
                 document["released_tiers"] = apply_now(mode="tierrelease")
+    # A diagnostic, so its failure must never cost the plan itself.
+    try:
+        document["traffic"] = record_traffic(summaries, document["providers"], document["state"])
+    except Exception as error:
+        document["traffic"] = {"status": "unknown", "links": {}, "note": str(error)}
     write_plan(document)
     return document
 

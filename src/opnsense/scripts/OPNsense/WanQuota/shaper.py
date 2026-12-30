@@ -158,7 +158,7 @@ STREAMING_SERVICES = {
     },
     "yango_play": {
         "label": "Yango Play",
-        "suffixes": ("yango.com", "yangoplay.com", "yango-play.com"),
+        "suffixes": ("yango.com", "yangoplay.com", "yango-play.com", "yango.tech"),
     },
     "tod": {
         "label": "TOD",

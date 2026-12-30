@@ -46,7 +46,10 @@ export default class WanBalance extends BaseTableWidget {
             + (drain.engaged
                 ? ` &middot; ${this.translations.carrying}: <b>${this._escape(drain.target)}</b>`
                 : ` &middot; ${this.translations.sharing}`)
-            + `</small>`);
+            + `</small>`
+            + (data.traffic?.status === 'mismatch'
+                ? `<br><small class="text-warning"><i class="fa fa-exclamation-triangle"></i> ${this._escape(data.traffic.note)}</small>`
+                : ''));
 
         const rows = [[
             `<b>${this.translations.provider}</b>`,

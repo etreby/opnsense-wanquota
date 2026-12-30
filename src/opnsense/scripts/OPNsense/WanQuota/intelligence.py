@@ -742,17 +742,81 @@ def policy_index(devices):
     return index
 
 
+PACE_MIN_DAYS = 3
+PACE_RELEASE_MARGIN = 1.15
+
+
+def on_pace(item, reserve_bytes):
+    """Whether the allowance above the reserve lasts to renewal at the measured rate.
+
+    A percentage alone says nothing about time. With a large top-up, 90% used can still
+    leave more than the household could spend before the cycle ends, and standing the
+    link down then wastes the allowance it was meant to protect.
+
+    The rate is the higher of the finished days' average and the last 24 hours, so a
+    link that has just started carrying more is not judged by its quiet past. A link
+    already stood down needs a margin to come back, or it would flip at the boundary.
+    Too little history means "not known", and the percentages act as they always did.
+    """
+    if item.get("projection_basis") == "partial" or (item.get("completed_days") or 0) < PACE_MIN_DAYS:
+        return False
+    rate = max(item.get("completed_daily_average") or 0, item.get("recent_daily") or 0)
+    days = item.get("days_to_renewal", item.get("days_left"))
+    if rate <= 0 or days is None:
+        return False
+    margin = PACE_RELEASE_MARGIN if item.get("stood_down") else 1.0
+    return item["remaining"] - reserve_bytes > rate * max(0.25, days) * margin
+
+
+def add_pace(providers, now=None):
+    """Attach what on_pace() needs beyond the summary: recent rate, time left, state.
+
+    Every caller of policy_decision() uses this, so the guardrail, the balancer and the
+    interface reach the same answer. Unreadable history leaves the summary as it was.
+    """
+    now = dt.datetime.now() if now is None else now
+    ts = int(now.timestamp())
+    try:
+        with database() as db:
+            for item in providers:
+                end = dt.datetime.combine(dt.date.fromisoformat(item["end"]), dt.time())
+                item["days_to_renewal"] = max(0.0, (end - now).total_seconds() / 86400)
+                row = db.execute("SELECT ts,rx+tx AS total FROM provider_samples WHERE provider=? AND ts<=? AND ts>? ORDER BY ts DESC LIMIT 1", (item["name"], ts - 86400, ts - 2 * 86400)).fetchone()
+                moved = item["rx"] + item["tx"] - row["total"] if row else -1
+                # A negative difference is a new billing cycle, not a rate.
+                item["recent_daily"] = moved * 86400 / (ts - row["ts"]) if moved >= 0 else 0
+                state = db.execute("SELECT action FROM policy_state WHERE provider=?", (item["name"],)).fetchone()
+                item["stood_down"] = bool(state and state["action"] in ("deprioritize", "failover", "cutoff"))
+    except (sqlite3.Error, OSError, KeyError, ValueError):
+        pass
+    return providers
+
+
+def active_overrides(now=None):
+    """Unexpired manual overrides, keyed by provider name."""
+    ts = int(dt.datetime.now().timestamp()) if now is None else int(now)
+    with database() as db:
+        return {row["provider"]: dict(row) for row in db.execute("SELECT * FROM overrides WHERE expires>?", (ts,))}
+
+
 def policy_decision(item, cfg, override=None):
     percent = item["percent"]
-    reserve_hit = item["remaining"] <= cfg["reserve_gb"] * 1e9
+    reserve_bytes = cfg["reserve_gb"] * 1e9
+    reserve_hit = item["remaining"] <= reserve_bytes
+    pace = on_pace(item, reserve_bytes)
     thresholds = sorted(set(cfg.get("thresholds", [])))
     thresholds = thresholds[:4] if len(thresholds) >= 4 else [50, 75, 90, 100]
     _, deprioritize_at, failover_at, cutoff_at = thresholds
     action = "observe"
     if percent >= cutoff_at or reserve_hit: action = "cutoff"
-    elif percent >= failover_at: action = "failover"
-    elif percent >= deprioritize_at: action = "deprioritize"
-    if override and override["expires"] > int(dt.datetime.now().timestamp()): action = override["mode"]
+    elif percent >= failover_at and not pace: action = "failover"
+    elif percent >= deprioritize_at and not pace: action = "deprioritize"
+    overridden = bool(override and override["expires"] > int(dt.datetime.now().timestamp()))
+    if overridden: action = override["mode"]
+    # The reserve outranks an override. An override is set once and then forgotten for
+    # up to a week, and it used to switch off the one limit that stops overspending.
+    ignored = reserve_hit and overridden and action != "cutoff"
+    if reserve_hit: action = "cutoff"
     permitted = cfg["enforcement"] and not cfg["dry_run"] and cfg["policy"] != "observe"
     levels = ["observe", "deprioritize", "failover", "cutoff"]
     capped = levels[min(levels.index(action), levels.index(cfg["policy"]))] if cfg["policy"] in levels else "observe"
@@ -776,7 +840,7 @@ def policy_decision(item, cfg, override=None):
         state = "observe_only"
     return {"recommended": action, "applied": capped if permitted else "none",
             "dry_run": bool(cfg["dry_run"]), "state": state, "enforcing": permitted,
-            "reserve_hit": reserve_hit, "thresholds": thresholds}
+            "reserve_hit": reserve_hit, "on_pace": pace, "override_ignored": ignored, "thresholds": thresholds}
 
 
 def send_webhook(cfg, event, payload):
@@ -841,6 +905,7 @@ def snapshot(notify=True):
     if not cfg["enabled"]: return {"status": "disabled"}
     enabled, providers = report.configuration()
     summary = report.summary(enabled, providers)
+    add_pace(summary["providers"])
     consumer = consumers.report("month")
     device_policies = policy_index(cfg["devices"])
     consumer["hosts"] = [host for host in consumer.get("hosts", []) if not policy_for(host, device_policies).get("exclude")]
@@ -932,7 +997,7 @@ def snapshot(notify=True):
 
 
 def dashboard(period="thirty"):
-    cfg = options(); enabled, providers = report.configuration(); summary = report.summary(enabled, providers); consumer = consumers.report(period); quality = gateway_quality()
+    cfg = options(); enabled, providers = report.configuration(); summary = report.summary(enabled, providers); add_pace(summary["providers"]); consumer = consumers.cached_report(period); quality = gateway_quality()
     device_policies = policy_index(cfg["devices"])
     for host in consumer.get("hosts", []):
         policy = policy_for(host, device_policies); host["excluded"] = bool(policy.get("exclude")); host["budget"] = float(policy.get("budget_gb",0) or 0)*1e9 or None

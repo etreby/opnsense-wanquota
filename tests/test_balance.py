@@ -7,7 +7,9 @@ moment it happens, so the arithmetic is tested directly and no gateway is touche
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 SOURCE_DIR = Path(__file__).parents[1] / "src/opnsense/scripts/OPNsense/WanQuota"
 sys.path.insert(0, str(SOURCE_DIR))
@@ -202,6 +204,78 @@ class PlanTests(unittest.TestCase):
         plan = self.build([provider("ETISALAT", "wan", 60, 2),
                            provider("MOBINIL", "opt1", 250, 16)], inventory=inventory)
         self.assertTrue(any("not a member of DUAL_WAN" in item for item in plan["problems"]))
+
+
+class TrafficCheckTests(unittest.TestCase):
+    """The plan compared with what the links carried."""
+
+    def history(self, first, second, share, steps=4, gap=300):
+        return [{"ts": 1000 + n * gap, "share": {"A": share, "B": 1 - share},
+                 "bytes": {"A": n * first * GB, "B": n * second * GB}} for n in range(steps)]
+
+    def test_a_starved_link_is_reported(self):
+        result = BALANCE.traffic_check(self.history(0.01, 1, 0.67))
+        self.assertEqual(result["status"], "mismatch")
+        self.assertIn("A carried 1%", result["note"])
+
+    def test_traffic_near_the_plan_is_ok(self):
+        self.assertEqual(BALANCE.traffic_check(self.history(1, 1, 0.67))["status"], "ok")
+
+    def test_a_standby_link_carrying_nothing_is_ok(self):
+        self.assertEqual(BALANCE.traffic_check(self.history(0, 1, 0))["status"], "ok")
+
+    def test_a_quiet_window_is_not_judged(self):
+        self.assertEqual(BALANCE.traffic_check(self.history(0, 0.1, 0.67))["status"], "insufficient")
+        self.assertEqual(BALANCE.traffic_check([])["status"], "insufficient")
+
+    def test_a_counter_restart_and_a_long_gap_are_skipped(self):
+        reset = self.history(0, 5, 0.67, steps=2)
+        reset[1]["bytes"]["A"] = -1
+        self.assertEqual(BALANCE.traffic_check(reset)["bytes"], 0)
+        self.assertEqual(BALANCE.traffic_check(self.history(0, 5, 0.67, gap=7200))["bytes"], 0)
+
+    def test_an_interval_is_judged_by_the_plan_it_ran_under(self):
+        rows = self.history(0, 1, 0, steps=4)
+        rows[-1]["share"] = {"A": 1.0, "B": 0.0}
+        self.assertEqual(BALANCE.traffic_check(rows)["status"], "ok")
+
+    def test_a_link_that_is_down_or_cut_off_is_not_expected_to_carry(self):
+        rows = [{"name": "A", "share_percent": 33.0, "online": False}, {"name": "B", "share_percent": 67.0}]
+        self.assertEqual(BALANCE.planned_shares(rows), {"A": 0, "B": 1.0})
+        rows[0].update(online=True, cut_off=True)
+        self.assertEqual(BALANCE.planned_shares(rows), {"A": 0, "B": 1.0})
+
+    def test_samples_are_stored_expired_and_dropped_when_not_live(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "traffic.json")
+            with mock.patch.object(BALANCE, "STATE_DIR", folder), \
+                    mock.patch.object(BALANCE, "TRAFFIC_PATH", path):
+                rows = [{"name": "A", "share_percent": 100.0}]
+                for ts, used in ((0, 0), (90000, 1), (90300, 3)):
+                    result = BALANCE.record_traffic([{"name": "A", "rx": used * GB, "tx": 0}], rows, "live", now=ts)
+                self.assertEqual(result["bytes"], 2 * GB)
+                BALANCE.record_traffic([], rows, "blocked")
+                self.assertTrue(Path(path).exists(), "one failed read must not erase the window")
+                self.assertEqual(BALANCE.record_traffic([], rows, "dry_run")["status"], "inactive")
+                self.assertFalse(Path(path).exists())
+
+
+class OverrideAwareTests(unittest.TestCase):
+    def test_a_link_put_on_standby_by_hand_is_excluded(self):
+        cfg = {"reserve_gb": 1, "enforcement": True, "dry_run": False, "policy": "cutoff"}
+        items = [provider("A", "wan", 100, 5), provider("B", "opt1", 100, 5)]
+        override = {"B": {"mode": "failover", "expires": 9999999999}}
+        with mock.patch.object(BALANCE.intelligence, "active_overrides", return_value=override):
+            decisions = BALANCE.decisions_for(items, cfg)
+        self.assertEqual([decisions[n]["applied"] for n in "AB"], ["observe", "failover"])
+        plan = BALANCE.build(items, CFG, INVENTORY, decisions)
+        self.assertEqual([row["excluded"] for row in plan["providers"]], [False, True])
+
+    def test_an_unreadable_override_store_does_not_stop_the_plan(self):
+        cfg = {"reserve_gb": 1, "enforcement": True, "dry_run": False, "policy": "cutoff"}
+        with mock.patch.object(BALANCE.intelligence, "active_overrides", side_effect=OSError):
+            decisions = BALANCE.decisions_for([provider("A", "wan", 100, 5)], cfg)
+        self.assertEqual(decisions["A"]["applied"], "observe")
 
 
 if __name__ == "__main__":
